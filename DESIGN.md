@@ -52,8 +52,9 @@ Keep the optional speech-engine choice inside local settings. Use the Chinese de
 Show the introduction and a bounded progress indicator only while local models
 are preparing. Once ready, hide the introduction and footer; retain only the compact NMT identity/status bar. Keep
 one compact language-pair toolbar, recording controls, transcript, settings, and
-the icon-based status rail. Move audio device, speaker detection, and explicit
-interface language choices into settings; automatic interface language follows
+the icon-based status rail. Put the audio source selector in the first status
+row and mirror it in settings for narrow windows. Keep speaker detection and
+explicit interface language choices in settings. Automatic interface language follows
 the system and manual Chinese/Japanese/English choices persist across ports.
 
 Meeting language pairs default to automatic source detection and route the

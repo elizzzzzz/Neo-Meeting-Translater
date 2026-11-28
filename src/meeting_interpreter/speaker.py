@@ -23,11 +23,16 @@ def speaker_model_path() -> Path:
     return Path(configured).expanduser() if configured else Path.home() / "Library/Application Support/LocalMeetingInterpreter/models/speaker/campplus-zh-cn.onnx"
 
 
+SPEAKER_WINDOW_MS = 800
+SPEAKER_HOP_MS = 200
+
+
 class SpeakerClusters:
     """Session-local anonymous voice identities, with confirmed changes only."""
 
-    def __init__(self, threshold: float = .60, max_speakers: int = 8) -> None:
+    def __init__(self, threshold: float = .60, max_speakers: int = 8, *, short_windows: bool = False) -> None:
         self.threshold = threshold
+        self.short_windows = short_windows
         self.max_speakers = max_speakers
         self.centroids: list[list[float]] = []
         self.active = -1
@@ -72,6 +77,10 @@ class SpeakerClusters:
         scores = [sum(a*b for a,b in zip(vector, centroid)) for centroid in self.centroids]
         best = max(range(len(scores)), key=scores.__getitem__)
         proposed = best if scores[best] >= self.threshold else -1
+        active_score = scores[self.active]
+        # Short windows sometimes score low even within the same utterance.
+        if self.short_windows and proposed < 0 and active_score >= .44:
+            proposed = self.active
         if proposed != self.active and proposed >= 0 and scores[best] - scores[self.active] < .10:
             proposed = self.active
         if proposed == self.active:
@@ -91,6 +100,9 @@ class SpeakerClusters:
             return self.label
         self.candidate_count += 1
         required_count, required_ms = (2, 600) if self._after_pause else (3, 1600)
+        if self.short_windows:
+            required_count = 2 if proposed >= 0 else 3
+            required_ms = (required_count - 1) * SPEAKER_HOP_MS
         if self.candidate_count < required_count or observed_ms - self.candidate_observed_ms < required_ms:
             return self.label
         if proposed < 0:
@@ -117,7 +129,8 @@ class EmbeddingSpeakerBackend:
     def __init__(self, model: str | None = None) -> None:
         self.model = Path(model) if model else speaker_model_path()
         self._extractor = None
-        self.clusters = SpeakerClusters()
+        self.clusters = SpeakerClusters(short_windows=True)
+        self._turn_start_ms: int | None = None
 
     @property
     def changed_at_ms(self) -> int:
@@ -125,6 +138,7 @@ class EmbeddingSpeakerBackend:
 
     def begin_turn(self, at_ms: int) -> None:
         self.clusters.begin_turn(at_ms)
+        self._turn_start_ms = at_ms
 
     def for_session(self) -> EmbeddingSpeakerBackend:
         backend = EmbeddingSpeakerBackend(str(self.model))
@@ -146,7 +160,7 @@ class EmbeddingSpeakerBackend:
         self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
 
     async def identify(self, pcm: bytes, sample_rate: int, start_ms: int) -> str:
-        if len(pcm) < sample_rate * 2 * .8:
+        if len(pcm) < sample_rate * 2 * SPEAKER_WINDOW_MS / 1000:
             return self.clusters.label
         return await asyncio.to_thread(self._identify_sync, pcm, sample_rate, start_ms)
 
@@ -161,7 +175,13 @@ class EmbeddingSpeakerBackend:
                 return self.clusters.label
             embedding = self._extractor.compute(stream)
         end_ms = start_ms + round(len(pcm) / 2 / sample_rate * 1000)
-        return self.clusters.assign(list(embedding), start_ms, observed_until_ms=end_ms)
+        # A continuous probe flips when the new voice dominates its window.
+        # Estimate the boundary inside that window, or use the known onset
+        # for the first clean window after a pause.
+        boundary = start_ms + 280
+        if self._turn_start_ms is not None and start_ms - self._turn_start_ms <= SPEAKER_HOP_MS:
+            boundary = self._turn_start_ms
+        return self.clusters.assign(list(embedding), boundary, observed_until_ms=end_ms)
 
 
 class PyannoteSpeakerBackend:

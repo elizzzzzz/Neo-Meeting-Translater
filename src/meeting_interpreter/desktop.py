@@ -37,6 +37,7 @@ from AppKit import (
     NSWindowStyleMaskTitled,
 )
 from Foundation import NSObject, NSURL, NSURLRequest
+from PyObjCTools.AppHelper import callAfter
 from WebKit import WKWebView, WKWebViewConfiguration
 import uvicorn
 
@@ -127,43 +128,63 @@ class _NativeAppDelegate(NSObject):
             self.chooseModelDirectory()
         elif message_type == "export_transcript":
             self.exportTranscript_(body)
-        elif message_type == "system_audio_list":
-            self._systemAudioSend({"id": int(time.time() * 1000), "action": "list"})
         elif message_type == "system_audio_start":
-            request = {"action": "start"}
-            if body.get("display_id") is not None:
-                request["display_id"] = int(body.get("display_id"))
-            elif body.get("window_id") is not None:
-                request["window_id"] = int(body.get("window_id"))
-            self._systemAudioSend(request)
+            self._startSystemAudio()
         elif message_type == "system_audio_stop":
-            self._systemAudioSend({"action": "stop"})
+            self._stopSystemAudio()
 
     @objc.python_method
-    def _systemAudioSend(self, body):
-        if self.system_audio_process is None or self.system_audio_process.poll() is not None:
-            root = Path(getattr(__import__("sys"), "_MEIPASS", Path(__file__).resolve().parents[2]))
-            executable = root / "native" / "SystemAudioBridge"
-            self.system_audio_process = subprocess.Popen(
+    def _startSystemAudio(self):
+        self._stopSystemAudio()
+        root = Path(getattr(__import__("sys"), "_MEIPASS", Path(__file__).resolve().parents[2]))
+        executable = root / "native" / "SystemAudioBridge"
+        if not getattr(__import__("sys"), "frozen", False):
+            executable = root / "build" / "native" / "SystemAudioBridge"
+        try:
+            process = subprocess.Popen(
                 [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1,
             )
-            threading.Thread(target=self._systemAudioRead, daemon=True).start()
-        self.system_audio_process.stdin.write(json.dumps(body, ensure_ascii=False) + "\n")
-        self.system_audio_process.stdin.flush()
+            self.system_audio_process = process
+            threading.Thread(target=self._systemAudioRead, args=(process,), daemon=True).start()
+            process.stdin.write('{"action":"start"}\n')
+            process.stdin.flush()
+        except OSError:
+            self._stopSystemAudio()
+            self._publishSystemAudio(None, {"type": "error", "message": "系统音频组件无法启动，请重新打开新版 NMT.app"})
 
-    def _systemAudioRead(self):
-        process = self.system_audio_process
-        for line in process.stdout:
+    @objc.python_method
+    def _stopSystemAudio(self):
+        process, self.system_audio_process = self.system_audio_process, None
+        if process is not None:
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if self.web_view is None:
-                continue
-            callback = "__onNativeAudio" if event.get("type") == "audio" else "__onNativeAudioStatus"
-            script = f"window.{callback}({json.dumps(event, ensure_ascii=False)});"
-            self.web_view.evaluateJavaScript_completionHandler_(script, None)
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+
+    @objc.python_method
+    def _systemAudioRead(self, process):
+        with process.stdout:
+            for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                callAfter(self._publishSystemAudio, process, event)
+        process.wait()
+        callAfter(self._publishSystemAudio, process, {"type": "error", "message": "系统音频组件已退出，请重新开启音频输入"})
+
+    @objc.python_method
+    def _publishSystemAudio(self, process, event):
+        if process is not self.system_audio_process or self.web_view is None:
+            return
+        callback = "__onNativeAudio" if event.get("type") == "audio" else "__onNativeAudioStatus"
+        script = f"window.{callback}({json.dumps(event)});"
+        self.web_view.evaluateJavaScript_completionHandler_(script, None)
 
     def applyAppearance_(self, mode):
         if mode not in ('system', 'light', 'dark'):
@@ -265,6 +286,9 @@ class _NativeAppDelegate(NSObject):
 
     def applicationShouldTerminateAfterLastWindowClosed_(self, _application):
         return True
+
+    def applicationWillTerminate_(self, _notification):
+        self._stopSystemAudio()
 
 
 def _open_native_window(url: str) -> None:

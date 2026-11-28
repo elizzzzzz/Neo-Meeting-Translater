@@ -11,12 +11,13 @@ struct Request: Decodable {
 }
 
 final class AudioOutput: NSObject, SCStreamOutput {
-    var onChunk: ((String) -> Void)?
+    var onChunk: ((String, Int) -> Void)?
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, CMSampleBufferIsValid(sampleBuffer),
               let format = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              asbd.mFormatID == kAudioFormatLinearPCM, asbd.mSampleRate > 0,
               let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
         var length = 0
         var dataPointer: UnsafeMutablePointer<Int8>?
@@ -38,7 +39,7 @@ final class AudioOutput: NSObject, SCStreamOutput {
                 if bytesPerSample >= 4 && (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0 {
                     let value = dataPointer.advanced(by: offset)
                         .withMemoryRebound(to: Float.self, capacity: 1) { $0.pointee }
-                    sample = Int32(max(-1, min(1, value)) * 32767)
+                    sample = value.isFinite ? Int32(max(-1, min(1, value)) * 32767) : 0
                 } else if bytesPerSample >= 4 {
                     sample = Int32(
                         littleEndian: dataPointer.advanced(by: offset)
@@ -55,7 +56,7 @@ final class AudioOutput: NSObject, SCStreamOutput {
             var mono = Int16(max(-32768, min(32767, sum / Int32(channels))))
             withUnsafeBytes(of: &mono) { output.append(contentsOf: $0) }
         }
-        onChunk?(output.base64EncodedString())
+        onChunk?(output.base64EncodedString(), Int(asbd.mSampleRate.rounded()))
     }
 }
 
@@ -100,10 +101,9 @@ final class Capture: NSObject, SCStreamDelegate {
             false, onScreenWindowsOnly: true
         )
         let filter: SCContentFilter
-        if let displayID, let display = content.displays.first(where: { $0.displayID == displayID }) {
-            // MPV may render audio through a child/player surface that does
-            // not expose a capturable window. Display audio is the reliable
-            // fallback and also covers browsers, Teams and Tencent Meeting.
+        if windowID == nil,
+           let display = content.displays.first(where: { displayID == nil || $0.displayID == displayID }) {
+            // Playback can come from apps without a shareable window.
             filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
         } else if let windowID, let window = content.windows.first(where: { $0.windowID == windowID }) {
             filter = SCContentFilter(desktopIndependentWindow: window)
@@ -119,10 +119,10 @@ final class Capture: NSObject, SCStreamDelegate {
         configuration.width = 2
         configuration.height = 2
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
-        output.onChunk = { [weak self] base64 in
+        output.onChunk = { [weak self] base64, sampleRate in
             self?.emit([
                 "type": "audio", "audio_base64": base64,
-                "sample_rate": 16_000, "channels": 1
+                "sample_rate": sampleRate, "channels": 1
             ])
         }
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
@@ -176,7 +176,11 @@ struct SystemAudioBridge {
                     emit(["id": request.id as Any, "type": "error", "message": "未知系统音频指令"])
                 }
             } catch {
-                emit(["id": request.id as Any, "type": "error", "message": error.localizedDescription])
+                let code = (error as NSError).code
+                let message = code == SCStreamError.Code.userDeclined.rawValue
+                    ? "请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」允许 NMT，然后重新打开 App"
+                    : error.localizedDescription
+                emit(["id": request.id as Any, "type": "error", "message": message])
             }
         }
     }

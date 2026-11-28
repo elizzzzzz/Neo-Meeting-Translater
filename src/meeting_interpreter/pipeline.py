@@ -13,7 +13,8 @@ from dataclasses import replace
 
 from .asr import AppleSpeechBackend, ASRBackend, MLXWhisperBackend, SenseVoiceBackend, ServiceASRBackend, MockASRBackend, create_asr_backend
 from .models import AudioEvent, CaptionEvent
-from .speaker import EmbeddingSpeakerBackend, PendingSpeakerBackend, PyannoteSpeakerBackend, SpeakerBackend
+from .speaker import (SPEAKER_HOP_MS, SPEAKER_WINDOW_MS, EmbeddingSpeakerBackend,
+                      PendingSpeakerBackend, PyannoteSpeakerBackend, SpeakerBackend)
 from .translation import TranslationBackend, create_translation_backend
 
 
@@ -167,6 +168,7 @@ class Pipeline:
         self._speaker_ids: dict[str, str] = {}
         self._last_speaker_probe_ms: dict[str, int] = {}
         self._speaker_buffers: dict[str, bytearray] = {}
+        self._next_speaker_probe: dict[str, int] = {}
         self._speaker_voice_ms: dict[str, float] = {}
         self._voice_gates: dict[str, AdaptiveVoiceGate] = {}
         self._last_events: dict[str, AudioEvent] = {}
@@ -291,12 +293,17 @@ class Pipeline:
             self._last_infer_ms.pop(session, None)
             self._speaker_ids.setdefault(session, self._manual_label)
             self._speaker_buffers.pop(session, None)
+            self._next_speaker_probe.pop(session, None)
             self._speaker_voice_ms[session] = 0
             self._last_speaker_probe_ms.pop(session, None)
             if previous_voice_ms is not None and hasattr(self.speaker, 'begin_turn'):
                 self.speaker.begin_turn(previous_audio_ms)
         buffer.extend(filtered_audio)
-        if has_speaker_model:
+        short_probes = isinstance(self.speaker, EmbeddingSpeakerBackend)
+        if short_probes and (previous_voice_ms is not None or active_ms):
+            async for caption in self._probe_embedding(event, filtered_audio):
+                yield caption
+        elif has_speaker_model and not short_probes:
             speaker_buffer = self._speaker_buffers.setdefault(session, bytearray())
             speaker_buffer.extend(filtered_audio)
             del speaker_buffer[:-event.sample_rate * 2 * 2]
@@ -316,31 +323,12 @@ class Pipeline:
                     buffer.clear()
                 return
 
-        if active_ms and has_speaker_model and self._speaker_voice_ms.get(session, 0) >= 800 and audio_ms - self._last_speaker_probe_ms.get(session, -1000) >= 900:
+        if active_ms and has_speaker_model and not short_probes and self._speaker_voice_ms.get(session, 0) >= 800 and audio_ms - self._last_speaker_probe_ms.get(session, -1000) >= 900:
             probe_start = audio_ms - round(len(speaker_buffer) / 2 / event.sample_rate * 1000)
             identity = await self.speaker.identify(bytes(speaker_buffer), event.sample_rate, probe_start)
             self._last_speaker_probe_ms[session] = audio_ms
-            previous_identity = self._speaker_ids.get(session, "SPEAKER_PENDING")
-            if identity != "SPEAKER_PENDING" and identity != previous_identity:
-                if previous_identity != "SPEAKER_PENDING":
-                    # Never move a new identity behind already committed text.
-                    split_ms = max(self._buffer_start_ms[session], self._active_start_ms.get(session, 0), min(audio_ms, getattr(self.speaker, "changed_at_ms", probe_start)))
-                    split_bytes = round((split_ms - self._buffer_start_ms[session]) * event.sample_rate * 2 / 1000)
-                    new_caption_needed = split_ms > self._active_start_ms.get(session, 0)
-                    if split_bytes and new_caption_needed:
-                        async for caption in self._decode_window(event, bytes(buffer[:split_bytes]), self._buffer_start_ms[session]):
-                            yield caption
-                    del buffer[:split_bytes]
-                    self._buffer_start_ms[session] = split_ms
-                    self._committed_until_ms[session] = split_ms
-                    if new_caption_needed:
-                        self._active_segment_id[session] = f"seg-{next(self._sequence):06d}"
-                    self._active_start_ms[session] = split_ms
-                if previous_identity != "SPEAKER_PENDING":
-                    self._paragraph_ids[session] = f"turn-{next(self._paragraph_sequence):06d}"
-                self._speaker_ids[session] = identity
-                self._last_text[session] = ""
-                self._last_infer_ms.pop(session, None)
+            async for caption in self._apply_speaker(event, identity, getattr(self.speaker, "changed_at_ms", probe_start)):
+                yield caption
 
         # A chunk has its own identity. Once committed, its words remain in the
         # transcript while only the next chunk can be revised. Never discard
@@ -375,6 +363,61 @@ class Pipeline:
             yield caption
         if not active_ms and audio_ms - (previous_voice_ms or 0) >= 1200:
             buffer.clear()
+
+    async def _probe_embedding(self, event: AudioEvent, pcm: bytes) -> AsyncIterator[CaptionEvent]:
+        session, rate = event.session_id, event.sample_rate
+        end = self._audio_samples[session]
+        start = end - len(pcm) // 2
+        window, hop = rate * SPEAKER_WINDOW_MS // 1000, rate * SPEAKER_HOP_MS // 1000
+        recent = self._speaker_buffers.setdefault(session, bytearray())
+        origin = start - len(recent) // 2
+        recent.extend(pcm)
+        probe = self._next_speaker_probe.get(session, start + window)
+        while probe <= end:
+            left = probe - window - origin
+            clip = bytes(recent[left * 2:(left + window) * 2])
+            probe += hop
+            # The sound gate zeroes quiet frames. Avoid learning signatures
+            # from mostly quiet windows or from the tail of a silence.
+            block = rate // 50 * 2
+            voiced = [any(clip[i:i + block]) for i in range(0, len(clip), block)]
+            if sum(voiced) < len(voiced) * .55 or sum(voiced[-10:]) < 3:
+                continue
+            at_ms = round((origin + left) * 1000 / rate)
+            identity = await self.speaker.identify(clip, rate, at_ms)
+            async for caption in self._apply_speaker(event, identity, self.speaker.changed_at_ms):
+                yield caption
+        self._next_speaker_probe[session] = probe
+        del recent[:-window * 2]
+
+    async def _apply_speaker(self, event: AudioEvent, identity: str, boundary_ms: int) -> AsyncIterator[CaptionEvent]:
+        session = event.session_id
+        previous = self._speaker_ids.get(session, "SPEAKER_PENDING")
+        if identity == "SPEAKER_PENDING" or identity == previous:
+            return
+        if previous != "SPEAKER_PENDING":
+            buffer = self._buffers[session]
+            start = self._buffer_start_ms[session]
+            active_start = self._active_start_ms.get(session, start)
+            # Only the current ASR segment is revisable. A rolling ASR
+            # window can include audio that has already been committed.
+            split_ms = max(start, active_start, min(self._audio_ms[session], boundary_ms))
+            split_bytes = min(len(buffer), round((split_ms - start) * event.sample_rate / 1000) * 2)
+            if split_bytes and split_ms > active_start:
+                async for caption in self._decode_window(event, bytes(buffer[:split_bytes]), start):
+                    yield caption
+            del buffer[:split_bytes]
+            self._buffer_start_ms[session] = split_ms
+            self._committed_until_ms[session] = split_ms
+            if split_ms > active_start:
+                self._active_segment_id[session] = f"seg-{next(self._sequence):06d}"
+            self._active_start_ms[session] = split_ms
+            self._paragraph_ids[session] = f"turn-{next(self._paragraph_sequence):06d}"
+            self._paragraph_text.pop(session, None)
+            self._context_text.pop(session, None)
+        self._speaker_ids[session] = identity
+        self._last_text[session] = ""
+        self._last_infer_ms.pop(session, None)
 
     async def _decode_window(self, event: AudioEvent, window: bytes, start_ms: int, commit_before_ms: int | None = None) -> AsyncIterator[CaptionEvent]:
         context = self._context_text.get(event.session_id, "")
@@ -487,6 +530,7 @@ class Pipeline:
         self._audio_ms[session] = boundary
         self._buffers.pop(session, None)
         self._speaker_buffers.pop(session, None)
+        self._next_speaker_probe.pop(session, None)
         self._speaker_voice_ms.pop(session, None)
         self._last_speaker_probe_ms.pop(session, None)
         if hasattr(self.speaker, 'begin_turn'):
@@ -524,6 +568,7 @@ class Pipeline:
             buffer = self._buffers.get(session, bytearray())
             buffer.clear()
             self._speaker_buffers.pop(session, None)
+            self._next_speaker_probe.pop(session, None)
             self._speaker_voice_ms.pop(session, None)
             self._last_voice_ms.pop(session, None)
             self._speaker_ids[session] = f"MANUAL_{self._manual_speaker_number}"

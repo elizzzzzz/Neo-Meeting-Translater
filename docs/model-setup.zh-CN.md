@@ -75,7 +75,7 @@ export MEETING_INTERPRETER_OLLAMA_MODEL=translategemma:4b
 python -m meeting_interpreter.desktop
 ```
 
-推荐模型是 `translategemma:4b`，但可以在 App 中更换为本机服务支持的其他模型。模型目录变更后会重新检测并立即应用；现有模型文件不会自动迁移。
+应用内「安装推荐模型」下载预设的 `translategemma:4b`。也可以按 [README 中的 16 GB 和 32 GB 实测](../README.zh-CN.md#按内存选择翻译模型) 选择本机服务支持的模型。模型目录变更后会重新检测；现有文件不会自动迁移。
 
 ### SGLang
 

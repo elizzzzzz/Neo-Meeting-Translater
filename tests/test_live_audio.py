@@ -536,3 +536,40 @@ async def test_first_confirmed_voice_identity_does_not_start_new_paragraph():
         captions.extend([c async for c in pipeline.process_audio(audio([2000,-2000]*8000))])
     assert {c.speaker_id for c in captions} == {'SPEAKER_PENDING', 'SPEAKER_00'}
     assert len({c.paragraph_id for c in captions}) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('packet_ms', [100, 800])
+async def test_playback_detects_back_to_back_voices_independent_of_packet_size(packet_ms):
+    from meeting_interpreter.speaker import EmbeddingSpeakerBackend
+
+    class AcousticFixture(EmbeddingSpeakerBackend):
+        def _identify_sync(self, pcm, sample_rate, start_ms):
+            samples = memoryview(pcm).cast('h')
+            count_a = sum(abs(x) == 1000 for x in samples)
+            count_b = sum(abs(x) == 2000 for x in samples)
+            share = count_b / (count_a + count_b)
+            vector = [1 - share, share]
+            return self.clusters.assign(vector, start_ms + 280, observed_until_ms=start_ms + 800)
+
+    pipe = Pipeline(mode='local', source_language='zh', target_language='zh', asr_backend=Recognizer())
+    pipe.speaker = AcousticFixture()
+    # A -> B -> A without silence, then the same A after a short pause.
+    pcm = [1000, -1000] * 12800 + [2000, -2000] * 9600 + [1000, -1000] * 11200
+    pcm += [0] * 6400 + [1000, -1000] * 11200
+    captions = {}
+    for i in range(0, len(pcm), packet_ms * 16):
+        event = audio(pcm[i:i + packet_ms * 16]).model_copy(update={'source': 'meeting_loopback'})
+        async for caption in pipe.process_audio(event):
+            captions[caption.segment_id] = caption
+    async for caption in pipe.flush_audio():
+        captions[caption.segment_id] = caption
+    paragraphs = {}
+    for row in captions.values():
+        paragraphs.setdefault(row.paragraph_id, row)
+    first, second, third = paragraphs.values()
+    assert [first.speaker_id, second.speaker_id, third.speaker_id] == ['SPEAKER_00', 'SPEAKER_01', 'SPEAKER_00']
+    assert abs(second.start_ms - 1600) <= 300
+    assert abs(third.start_ms - 2800) <= 300
+    assert first.end_ms == second.start_ms
+    assert second.end_ms == third.start_ms

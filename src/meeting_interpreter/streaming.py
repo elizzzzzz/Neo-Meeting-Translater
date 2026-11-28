@@ -132,7 +132,7 @@ class LiveSession:
                 caption = caption.model_copy(update={'translated_text': previous.translated_text,
                                                       'is_final': previous.is_final,
                                                       'skipped_stage': previous.skipped_stage})
-            elif not caption.translated_text:
+            elif not caption.translated_text and caption.end_ms >= previous.end_ms:
                 caption = caption.model_copy(update={'translated_text': previous.translated_text})
         self._captions[key] = caption
         self._deadlines[key] = deadline

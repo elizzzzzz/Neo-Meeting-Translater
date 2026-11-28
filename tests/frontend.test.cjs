@@ -231,6 +231,28 @@ test('permission refresh preserves the actual microphone and reveals its name', 
   assert.equal(app.elements.get('#sourceStatus').textContent,'BlackHole 2ch');
 });
 
+test('the main panel offers system audio before microphone authorization and keeps it through device refresh', async () => {
+  const app = loadApp();
+  const quick = app.elements.get('#quickInputDevice');
+  const settings = app.elements.get('#inputDevice');
+  assert.match(quick.innerHTML, /value="__nmt_system_audio"/);
+  quick.value = '__nmt_system_audio';
+  quick.listeners.change({currentTarget: quick});
+  assert.equal(settings.value, '__nmt_system_audio');
+  app.context.navigator.mediaDevices = {enumerateDevices: async () => [
+    {kind:'audioinput', deviceId:'headset', label:'AirPods'},
+    {kind:'audiooutput', deviceId:'speaker', label:'Video output'},
+  ]};
+  await app.run('loadDevices()');
+  assert.match(quick.innerHTML, /AirPods/);
+  assert.doesNotMatch(quick.innerHTML, /Video output/);
+  assert.equal(quick.value, '__nmt_system_audio');
+  app.context.navigator.mediaDevices.enumerateDevices = async () => { throw new Error('not authorized'); };
+  await app.run('loadDevices()');
+  assert.equal(quick.value, '__nmt_system_audio');
+  assert.match(quick.innerHTML, /value="__nmt_system_audio"/);
+});
+
 test('input level distinguishes silence and audible input without dropping quiet speech', () => {
   const app = loadApp();
   app.run('updateInputLevel(new Float32Array(1600))');
@@ -902,4 +924,16 @@ test('startup preference failure does not invent a new setup request', async () 
   await app.run('loadPreferences()');
   assert.equal(app.elements.get('#tipsModal').hidden,true);
   assert.match(app.elements.get('#diagnosticStatus').textContent,/启动偏好/);
+});
+
+test('a confirmed speaker split clears the mixed translation from the shortened row', () => {
+  const app = loadApp();
+  app.run(`
+    const mixed = {session_id:'s',segment_id:'1',paragraph_id:'a',speaker_id:'A',source_language:'zh',target_language:'ja',original_text:'甲说。乙说。',translated_text:'甲と乙',start_ms:0,end_ms:2000};
+    upsertCaption(mixed);
+    upsertCaption({...mixed, original_text:'甲说。', translated_text:'', end_ms:1000});
+    upsertCaption({...mixed, segment_id:'2',paragraph_id:'b',speaker_id:'B',original_text:'乙说。',translated_text:'乙だけ',start_ms:1000});
+  `);
+  assert.equal(app.run('transcriptParagraphs().length'), 2);
+  assert.equal(app.run('transcriptParagraphs()[0].translated_text'), '');
 });
