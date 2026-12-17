@@ -1,0 +1,6 @@
+97d6d1d646549896b2cc596a7be8f7ff7e766da5f0828d55f7b098857d497bc6  .local/sdk/sherpa_onnx/lib/libsherpa-onnx-c-api.dylib
+b0613d0ae53199a83b05fa48e169211498e9d40d54beaa372068ebe5ec5b0929  .local/sdk/sherpa_onnx/lib/libonnxruntime.dylib
+5698f38ba09ad2bdf085c56a6cbbd7741acf15e25f4ce5c7097b9702cadf437f  .local/sdk/sherpa_onnx/include/sherpa-onnx/c-api/c-api.h
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  .local/sdk/sherpa_onnx-2.0.1.dist-info/licenses/LICENSE
+2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c  .local/ort-LICENSE
+0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2  .local/ort-ThirdPartyNotices.txt

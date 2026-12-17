@@ -1,64 +1,92 @@
 # NMT · Neo Meeting Translater
 
-**Speech recognition and translation run entirely on your Mac.** NMT provides live bilingual captions for in-person meetings, Tencent Meeting, Microsoft Teams, browser videos, and players such as MPV. Once your local models are ready, NMT can transcribe and translate offline without uploading audio or captions.
+简体中文 · [English](README.en.md) · [日本語](README.ja.md)
 
-[Download NMT v0.2.22](https://github.com/elizzzzzz/Neo-Meeting-Translater/releases/tag/v0.2.22) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+NMT 是一款 Apple Silicon Mac 上的本地听译工具。它能把麦克风、其他应用播放的声音或本地文件里的语音转成双语字幕。语音由本机 SenseVoice 识别，译文由你选择的 Magnitude、Ollama 或本机兼容服务生成。
 
-## Download and open
+![Neo 的单向听译首页](docs/home.png)
 
-This release is for **Apple silicon Macs (arm64)**. Intel Macs are not supported. System audio capture requires macOS 13 or later. Apple SpeechAnalyzer requires macOS 26 or later. Model services may have additional requirements.
+## 先试哪种模式？
 
-| Download | How to open |
+| 场景 | 操作 |
 | --- | --- |
-| **NMT-portable.zip** (recommended) | Unzip and open `NMT.app` directly. No installation is required. |
-| **NMT.dmg** | Open the disk image, drag `NMT.app` to Applications, and open it from there. |
-| **NMT.pkg** | Open the installer, follow its prompts, and launch NMT from Applications. |
+| 在浏览器、播放器或会议里听外语 | 选「单向听译」，将「麦克风」切换为「系统音频 / 播放器」，再点「开始同传」。在会话右上角打开「字幕浮窗」。 |
+| 面对面交替说话 | 选「双向对话」并设置两种语言。每段语音会自动判断方向。用耳机收听自动朗读，减少回声。 |
+| 给影片做字幕 | 选「视频字幕」，设置语言，打开本地视频或音频。识别和翻译可与播放并行。点击时间码跳转，按空格播放或暂停。 |
+| 只要原文 | 在「本地设置」将推理框架切到「仅转写」。仍需安装识别模型。 |
 
-The app and installer do not have Apple Developer ID signatures or Apple notarization. Download only from the official release page above. If macOS cannot verify the developer, try opening the file, dismiss the alert, then go to **System Settings → Privacy & Security → Security** and choose **Open Anyway** for NMT. If macOS blocks the installer and the app separately, allow each one separately. Leave system security enabled. The release page includes SHA-256 checksums and first-opening instructions in three languages.
+![用本地测试视频生成的双语字幕和时间轴](docs/playback.png)
 
-## Get started
+使用会话右上角的「双语 / 原文 / 译文」切换字幕轨。点击「导出」可分别保存 SRT、WebVTT 或带时码的 TXT。文件处理结束后导出能得到最完整的字幕。翻译服务中断时，已识别的原文仍会保留。会话结束后，选好可用模型，点「补译缺失字幕」即可继续。
 
-1. **Set up speech recognition.** Open **Local settings**. On macOS 26 or later, you can choose Apple SpeechAnalyzer and prepare the required language resources. You can also prepare an MLX Whisper model in the app or configure an existing SenseVoice model. Ollama and llama.app can be used with compatible models that accept audio input. Model weights are separate downloads.
-2. **Set up translation.** Install and start [Ollama](https://ollama.com/download/mac), then add a local translation model using the instructions below. If you already run llama.app or SGLang, select that local service and its model instead.
-3. **Save and choose a language pair.** Choose **Save and return** and wait for the speech and translation models to show that they are ready. Select Chinese–Japanese, Chinese–English, or English–Japanese. NMT detects the source within that pair. Use the source-language buttons to override detection when needed.
-4. **Choose an audio source.** Use **Input source** on the right of the main window to choose a microphone or **System audio / player**. Select **Start audio input** and grant the requested permission. Speak, join a call, or play a video. The input meter shows whether NMT is receiving audio.
+## 安装与构建
 
-To caption audio already playing on your Mac, use **System audio / player**. No virtual audio driver is required. On first use, allow **Screen & System Audio Recording** in macOS and reopen NMT if prompted. This mode may include sound from other apps. NMT captures one input at a time; choose a pre-mixed device to include both microphone and playback audio.
+目标环境为 **macOS 14 或更新版本，Apple Silicon**。从源码构建需要 Xcode 和 Swift 6、`uv`、Python 3.11。`uv` 负责从固定版本的 wheel 提取原生 SDK，运行应用时无需 Python。首次准备 SDK、模型和许可文件需要联网。请先阅读 [第三方组件和模型授权说明](THIRD_PARTY_NOTICES.md)。
 
-## Read and manage captions
+在项目根目录执行以下命令。如果已有兼容的识别模型，可以跳过第一行。
 
-- **Bilingual transcript:** Read the original and translation side by side in fixed language columns. Scroll back through the transcript and use **Back to latest** to resume following live speech.
-- **Floating captions:** Move or resize a translucent window over a call or video. Show both texts, the original only, or the translation only.
-- **Automatic speaker separation (experimental):** Download the local [CAMPPlus speaker model](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx), save it as `campplus-zh-cn.onnx` in `~/Library/Application Support/LocalMeetingInterpreter/models/speaker/`, and reopen NMT. Once enabled, a confirmed change of speaker starts a new paragraph; short pauses can stay in the same paragraph. Brief interjections, similar voices, and overlapping speech can be misclassified. Labels are anonymous. Use the manual speaker change control when needed.
-- **Interface and export:** Choose Chinese, English, or Japanese and light, dark, or system appearance. Export the transcript if you need to keep a copy. This release provides text captions; translated speech playback is not available.
+```bash
+Scripts/prepare-speech.sh
+Scripts/build.sh
+open dist/NMT.app
+```
 
-## Set up Ollama
+构建生成 `dist/NMT.app`、`dist/NMT-0.3.0-macOS-arm64.zip` 和 `dist/SHA256SUMS`。压缩包包含原生运行库和许可文件，不包含权重。应用采用本机临时签名，未做 Developer ID 公证。若同步盘给 `.app` 添加 Finder 元数据影响签名校验，可在本地非同步目录解压 ZIP 后运行。
 
-1. Install and open [Ollama for Mac](https://ollama.com/download/mac), then leave it running. The Ollama tools in NMT show the installed version and provide install and upgrade actions. Homebrew users can try upgrading from NMT; the official Ollama download is also available.
-2. Download or import a **local** translation model. **Install recommended model** downloads the app preset, `translategemma:4b`. To choose by memory and measured performance, see the table below. Model downloads require internet access; local translation can run offline once the model is ready.
-3. In NMT's translation settings, select **Ollama**, use `http://127.0.0.1:11434`, recheck the service, and select the model. If the list is empty, run `ollama list` in Terminal to confirm Ollama is running and the model is present. You can reuse a model you already have.
+### 语音识别
 
-NMT can use a custom folder for local models or fill in Ollama's detected folder. Ollama manages its own model store: changing the folder in NMT does not move Ollama's files. macOS manages Apple speech resources. See the [model and local-service guide](docs/model-setup.zh-CN.md) (Chinese) for additional options.
+安装脚本会下载并校验 SenseVoice 2024-07-17 int8 及 Silero VAD。应用依次检查下面两个目录，也可以按 `⌘,` 选择文件夹。
 
-## Choose a translation model by memory
+```text
+~/Library/Application Support/NeoMeetingTranslater/Models/SenseVoice
+~/Library/Application Support/LocalMeetingInterpreter/models/asr/sensevoice
+```
 
-These **text translation** results are from two Macs. Each configuration completed 144 prompts across all six translation directions. Quality is scored out of 100. Median time is measured to the complete translation and excludes speech recognition. Peak RSS is sampled process memory, not total unified memory. Results vary with the chip, service, and quantization.
+需要 `model.int8.onnx`、`tokens.txt`、`silero_vad.onnx` 三个文件，加载前会核验版本和哈希。安装脚本保留已有目录。想单独安装或修复模型时，可运行 `Scripts/prepare-speech.sh "$HOME/NeoSpeechModels"`，随后选择新目录。
 
-| Test Mac | Model (Q4_K_M) and service | Quality /100 | Median time | Peak RSS |
-| --- | --- | ---: | ---: | ---: |
-| M3 / 16 GB | Qwen3-4B-Instruct-2507 · Ollama | 92.29 | 1.79 s | 3.18 GiB |
-| M3 / 16 GB | Hy-MT2 7B · llama.cpp | 95.26 | 3.32 s | 6.64 GiB |
-| M5 / 32 GB | Qwen3.5 9B · Ollama | 96.25 | 2.32 s | 7.94 GiB |
-| M5 / 32 GB | Qwen3 30B-A3B · Ollama | 94.58 | 1.03 s | 17.67 GiB |
+### 本地翻译模型
 
-**16 GB:** Start with Qwen3-4B-Instruct-2507. It is a different checkpoint from `qwen3:4b`. Obtain its Q4_K_M GGUF from a trusted distributor. Put `FROM "/full/path/to/model.gguf"` in a file named `Modelfile`, run `ollama create nmt-qwen3-4b-2507 -f Modelfile` in that folder, then select the model in NMT. Consider Hy-MT2 7B if you prefer higher quality and can accept more delay; the result shown is for llama.cpp.
+在模型框架中准备好文字模型，开启本机服务，再到「本地设置」点「刷新」，选模型后点「试译」。第一次启动会优先发现 Magnitude，找不到本地模型时再检查 Ollama。后续沿用保存的选择。
 
-**32 GB:** For quality with more memory to spare, run `ollama pull qwen3.5:9b-q4_K_M`. For faster translation when you have enough free memory, consider `ollama pull qwen3:30b-a3b-q4_K_M`. Download only the model you plan to use. The 30B-A3B configuration used considerably more memory and is not recommended for 16 GB.
+| 服务 | 默认地址 | 接口与配置 |
+| --- | --- | --- |
+| Magnitude | `http://127.0.0.1:10100/inference/v1` | 使用本地模型列表和聊天补全接口。支持关闭推理的模型会请求关闭推理。 |
+| Ollama | `http://127.0.0.1:11434` | 使用 `/api/tags` 和 `/api/chat`。可选择已安装的 `qwen2.5:3b` 等模型。 |
+| 独立 Ollama | `http://127.0.0.1:11439` | 在设置里点「项目端口 11439」。模型目录为项目下的 `.local/ollama`。 |
+| 本机兼容服务 | `http://127.0.0.1:1234/v1` | 支持 `GET /models` 与 `POST /chat/completions`。可手填模型 ID。当前仅支持无需密钥的本机 HTTP 地址。 |
 
-[Full 16 GB results](docs/model-benchmark-2026-11-09-m3-16gb.md) · [Full 32 GB results](docs/model-benchmark-2026-11-19-m5-32gb.md). The reports include P95 latency, SGLang MLX configurations, and system swap measurements.
+已经构建的项目可以双击 [启动 Neo.command](启动%20Neo.command)。如果项目目录中存在 Ollama 模型且已安装 `ollama`，脚本会按需启动 `11439` 服务，保留现有端口上的进程。脚本不会下载模型。独立服务在退出 Neo 后仍会继续运行。仅使用 Magnitude 时直接打开 `NMT.app` 即可。
 
-## Support and license
+第一次加载大模型可能需要一分钟以上。建议先试译再开始听译。模型切换期间 Magnitude 返回 409 或 503 时，应用最多自动重试两次。实时延迟受语音停顿、机器负载、模型大小和速度影响。
 
-Caption accuracy and latency depend on the audio and the selected models. [Report an issue](https://github.com/elizzzzzz/Neo-Meeting-Translater/issues) with the NMT version, macOS version, input source, models, and status message. Remove meeting content and personal information before sharing logs.
+## 权限和数据
 
-NMT's original code and documentation are licensed under the [Apache License 2.0](LICENSE), which permits commercial use, modification, and redistribution. Retain attribution and [NOTICE](NOTICE) as required by the license. [Third-party components](THIRD_PARTY_NOTICES.md) and separately downloaded models have their own licenses.
+- 本地文件直接读取第一条音轨，不需要麦克风或系统音频权限。视频模式支持 AVFoundation 能解码的文件。受保护的媒体可能无法采集。
+- 首次使用麦克风或系统音频时，请在「系统设置 → 隐私与安全性」授予相应权限。系统音频会包含其他应用的声音，排除 Neo 自身，不保留屏幕画面。更改权限后可能需要退出再打开应用。
+- 默认保存字幕历史，录音默认关闭。可在设置中分别调整。请在获得参与者同意后才录音。字幕和可选的 CAF 录音以普通文件保存在 `~/Library/Application Support/NeoMeetingTranslater/Sessions`，没有应用层加密。删除会话会移除其录音，保留原始媒体。请自行管理导出的文件。
+- 原始音频由本机处理。翻译请求包含该句文字和术语表。客户端只连接回环地址并拒绝 HTTP 重定向。请确认所选模型服务没有转发到云端，并按需检查服务端日志、系统备份及文件同步设置。
+
+## 范围和实现
+
+识别支持英语、普通话、日语、韩语和粤语。单向模式还可以输出法语、德语、西班牙语、葡萄牙语、意大利语及俄语。双向对话按语言切换方向，重叠语音、混合语言和专有名词可能影响效果。当前界面为简体中文。0.3 原生版暂未迁移旧版说话人分离或旧历史导入功能。
+
+- `Sources/NMT` 使用 SwiftUI、AVPlayer 和 ScreenCaptureKit 实现桌面界面、播放器、悬浮字幕及本机采集。
+- `Sources/SpeechKit` 直接调用 sherpa-onnx C API。`Sources/NeoCore` 负责 PCM 转换、断句、识别、本地推理、历史及导出。识别按语音片段更新，长句会切分。
+- 文件分块读取，保留起始偏移和音轨间隙。翻译任务串行运行，跳转后优先处理已识别的当前及未来 12 秒字幕，再回补其余片段。跳到尚未识别的位置需等待识别进度。
+
+### 测试
+
+```bash
+Scripts/prepare.sh
+Scripts/swift.sh test
+# 安装上述识别模型、ffmpeg 和 macOS Samantha 语音后可生成测试视频
+Scripts/check-media.sh
+# 可选，使用两个已装好的本机模型执行真实翻译
+NEO_TEST_MAGNITUDE=Gemma NEO_TEST_OLLAMA=http://127.0.0.1:11439 Scripts/check-media.sh
+```
+
+集成用例会按模型名称匹配 Magnitude 中的 Gemma 和 Ollama 中的 `qwen2.5:3b`。未启用时会跳过相应的模型测试。模拟音频用例不请求系统权限。真机验证时，请播放一段有讲话和静音的录音，分别检查麦克风或系统输入的电平、浮窗字幕、暂停恢复和导出时间。
+
+## 授权
+
+这一版独立编写的源码和文档采用 [MIT](LICENSE)。历史版本保留发布时的许可条款，详见 [NOTICE](NOTICE)。模型、推理框架及原生依赖适用各自的许可。项目借鉴了 [Luna Translator](https://github.com/VUILabsAI/Luna-Translator) 的同传使用流程，未引入其代码、美术或示例音频。两个项目独立维护。
