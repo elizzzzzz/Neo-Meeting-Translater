@@ -1,7 +1,35 @@
 import SwiftUI
 import NeoCore
 
+extension OverlaySettings {
+    static let fonts = [("system", "系统"), ("rounded", "圆体"), ("serif", "衬线"), ("monospaced", "等宽")]
+
+    @MainActor var captionFont: Font {
+        switch font {
+        case "rounded": return .system(size: fontSize, design: .rounded)
+        case "serif": return .system(size: fontSize, design: .serif)
+        case "monospaced": return .system(size: fontSize, design: .monospaced)
+        case "system": break
+        default:
+            if let face = NSFontManager.shared.font(withFamily: font, traits: [], weight: 5, size: fontSize) {
+                return Font(face)
+            }
+        }
+        return .system(size: fontSize)
+    }
+}
+
 extension Color {
+    init(rgb: Int) {
+        self.init(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                  blue: Double(rgb & 255) / 255)
+    }
+    var rgb: Int? {
+        guard let color = NSColor(self).usingColorSpace(.sRGB) else { return nil }
+        func component(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
+        return component(color.redComponent) << 16 | component(color.greenComponent) << 8 | component(color.blueComponent)
+    }
+
     static func neo(_ dark: Int, _ light: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let rgb = appearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua ? dark : light

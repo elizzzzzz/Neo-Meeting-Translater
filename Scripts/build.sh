@@ -26,7 +26,8 @@ xattr -cr "$stage/NMT.app"
 for f in "$app"/Frameworks/*.dylib; do codesign --force --sign - "$f"; done
 codesign --force --sign - "$stage/NMT.app"
 codesign --verify --deep --strict "$stage/NMT.app"
-archive=NMT-0.3.0-macOS-arm64.zip
+version=$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")
+archive="NMT-${version}-macOS-arm64.zip"
 ditto -c -k --keepParent --norsrc "$stage/NMT.app" "$stage/$archive"
 ditto -x -k "$stage/$archive" "$stage/unpacked"
 codesign --verify --deep --strict "$stage/unpacked/NMT.app"

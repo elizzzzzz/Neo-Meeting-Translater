@@ -8,7 +8,7 @@ struct Start: View {
         switch mode {
         case .listen: app.systemAudio ? "把会议、网页和播放器中的讲话翻译成实时字幕。" : "通过麦克风收听演讲，实时查看原文和译文。"
         case .talk: "两人轮流说话，自动识别所选语言并翻译给对方。"
-        case .movie: "打开本机视频或音频，跟随播放进度查看双语字幕。"
+        case .movie: app.movieSource == .currentPlayer ? "直接接入已经播放中的浏览器、播放器或会议软件，实时显示双语字幕。" : "打开本机视频或音频，跟随播放进度查看双语字幕。"
         }
     }
     var body: some View {
@@ -49,8 +49,31 @@ struct Start: View {
                         }.padding(.horizontal, 16).frame(height: 48).background(Color.raised, in: RoundedRectangle(cornerRadius: 12))
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("选择声音来源")
                 }
+                if mode == .movie {
+                    Menu {
+                        ForEach(MovieSource.allCases, id: \.self) { source in
+                            Button {
+                                app.movieSource = source
+                            } label: {
+                                if source == app.movieSource {
+                                    Label(source.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Label(source.rawValue, systemImage: source.icon)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: app.movieSource.icon)
+                            Text(app.movieSource.rawValue)
+                            Image(systemName: "chevron.down").font(.caption)
+                        }.padding(.horizontal, 16).frame(height: 48).background(Color.raised, in: RoundedRectangle(cornerRadius: 12))
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("选择字幕输入")
+                }
                 Button { app.start() } label: {
-                    Label(mode == .movie ? "打开视频或音频" : mode == .talk ? "开始对话" : "开始同传", systemImage: mode == .movie ? "folder" : "waveform")
+                    let title = mode == .movie ? (app.movieSource == .currentPlayer ? "连接当前播放器" : "打开视频或音频") : mode == .talk ? "开始对话" : "开始同传"
+                    let icon = mode == .movie ? app.movieSource.icon : "waveform"
+                    Label(title, systemImage: icon)
                         .frame(minWidth: 118)
                 }.buttonStyle(ActionStyle(primary: true, height: 48)).keyboardShortcut(.return, modifiers: [])
             }

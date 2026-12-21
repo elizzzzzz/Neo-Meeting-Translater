@@ -125,7 +125,7 @@ private struct Transcript: View {
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "waveform").font(.system(size: 26))
-                    Text(app.phase == .done ? "暂无字幕" : app.isFile ? "正在识别音轨…" : "等待语音输入…")
+                    Text(app.phase == .done ? "暂无字幕" : app.isFile ? "正在识别音轨…" : app.isPlayerCapture ? "等待播放器声音…" : "等待语音输入…")
                 }.foregroundStyle(Color.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }.background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
@@ -134,7 +134,7 @@ private struct Transcript: View {
 
 struct Session: View {
     @Bindable var app: Workspace
-    @Environment(\.openWindow) private var openWindow
+    @State private var panel: CaptionPanel?
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
@@ -144,7 +144,14 @@ struct Session: View {
                 }
                 Spacer()
                 TrackPicker(app: app)
-                Tool("字幕浮窗", "rectangle.on.rectangle") { openWindow(id: "overlay") }
+                Tool(panel == nil ? "字幕浮窗" : "关闭字幕浮窗", "rectangle.on.rectangle", selected: panel != nil) {
+                    if let panel { panel.close() }
+                    else {
+                        let window = CaptionPanel(app: app) { panel = nil }
+                        panel = window
+                        window.orderFront(nil)
+                    }
+                }
                 Menu {
                     ForEach(Format.allCases, id: \.self) { format in
                         Menu(format.rawValue.uppercased()) {
@@ -187,7 +194,7 @@ struct Session: View {
                     Button { app.pause() } label: { Label(app.phase == .paused ? "继续" : "暂停", systemImage: app.phase == .paused ? "play" : "pause") }.buttonStyle(ActionStyle())
                 }
                 if app.phase.busy {
-                    Button(app.phase == .translating ? "停止翻译" : app.isFile ? "停止生成" : "结束同传") { app.finish() }.buttonStyle(ActionStyle(primary: true))
+                    Button(app.phase == .translating ? "停止翻译" : app.isFile ? "停止生成" : app.isPlayerCapture ? "停止字幕" : "结束同传") { app.finish() }.buttonStyle(ActionStyle(primary: true))
                 } else {
                     if app.record?.rows.contains(where: { $0.translation.isEmpty }) == true && app.client.engine != .none {
                         Button("补译缺失字幕") { app.retry() }.buttonStyle(ActionStyle())
@@ -197,5 +204,17 @@ struct Session: View {
                 }
             }.frame(height: 42)
         }.padding(.horizontal, 24).padding(.bottom, 14)
+            .onChange(of: app.settings) { _, editing in
+                // Keep the settings sheet reachable even when a large panel covers the main window.
+                guard let panel else { return }
+                if editing, let main = NSApp.mainWindow, panel.frame.intersects(main.frame) {
+                    panel.level = .normal
+                    panel.order(.below, relativeTo: main.windowNumber)
+                } else if !editing {
+                    panel.level = .floating
+                    panel.orderFront(nil)
+                }
+            }
+            .onDisappear { panel?.close() }
     }
 }

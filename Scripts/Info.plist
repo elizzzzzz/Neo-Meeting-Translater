@@ -5,8 +5,8 @@
 <key>CFBundleDisplayName</key><string>NMT</string>
 <key>CFBundleIdentifier</key><string>io.github.elizzzzzz.NeoMeetingTranslater.Native</string>
 <key>CFBundleExecutable</key><string>NMT</string>
-<key>CFBundleVersion</key><string>300</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>301</string>
+<key>CFBundleShortVersionString</key><string>0.3.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>NMT</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>

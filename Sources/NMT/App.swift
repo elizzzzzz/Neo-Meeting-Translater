@@ -17,16 +17,12 @@ import NeoCore
                     Button("本地设置…") { app.settings = true }.keyboardShortcut(",")
                 }
             }
-        Window("NMT · 字幕浮窗", id: "overlay") {
-            Floating(app: app).preferredColorScheme(app.theme.scheme)
-        }.windowStyle(.hiddenTitleBar).defaultSize(width: 730, height: 164)
     }
 }
 
 struct Root: View {
     @Bindable var app: Workspace
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismissWindow) private var dismissWindow
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -64,37 +60,8 @@ struct Root: View {
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.canvas.ignoresSafeArea())
             .foregroundStyle(Color.ink).tint(Color.lavender)
-            .onChange(of: app.page) { _, page in if page != .session { dismissWindow(id: "overlay") } }
-            .sheet(isPresented: $app.settings) { Preferences(app: app).preferredColorScheme(app.theme.scheme) }
+            .sheet(isPresented: $app.settings, onDismiss: { app.settingsTab = .general }) {
+                Preferences(app: app).preferredColorScheme(app.theme.scheme)
+            }
     }
-}
-
-private struct Floating: View {
-    @Bindable var app: Workspace
-    @State private var hover = false
-    var body: some View {
-        VStack(spacing: 8) {
-            if hover { TrackPicker(app: app) }
-            if let cue = app.current {
-                if app.track != .translated { Text(cue.text).foregroundStyle(Color.ink) }
-                if app.track != .original { Text(cue.translation).foregroundStyle(Color.lavender).fontWeight(.medium) }
-            } else { Text(app.page == .session ? "等待下一句…" : "请在主窗口开始会话").foregroundStyle(Color.muted) }
-        }.font(.system(size: app.fontSize + 3)).minimumScaleFactor(0.65).multilineTextAlignment(.center)
-            .padding(14).frame(minWidth: 370, maxWidth: .infinity, minHeight: 105, maxHeight: .infinity)
-            .background(Color.canvas.opacity(0.93).ignoresSafeArea()).background(FloatingStyle())
-            .onHover { hover = $0 }
-    }
-}
-
-private struct FloatingStyle: NSViewRepresentable {
-    final class Anchor: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            window?.level = .floating; window?.isOpaque = false; window?.backgroundColor = .clear
-            window?.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            window?.isMovableByWindowBackground = true
-        }
-    }
-    func makeNSView(context: Context) -> Anchor { Anchor() }
-    func updateNSView(_ nsView: Anchor, context: Context) {}
 }

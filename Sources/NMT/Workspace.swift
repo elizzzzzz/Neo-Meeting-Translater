@@ -14,6 +14,18 @@ enum Theme: String, CaseIterable {
     var scheme: ColorScheme? { switch self { case .auto: nil; case .dark: .dark; case .light: .light } }
 }
 
+enum MovieSource: String, CaseIterable {
+    case file = "本机文件"
+    case currentPlayer = "当前播放器"
+
+    var icon: String {
+        switch self {
+        case .file: "folder"
+        case .currentPlayer: "play.rectangle"
+        }
+    }
+}
+
 @MainActor @Observable final class PlayerClock {
     var player: AVPlayer?
     var time = 0.0
@@ -65,11 +77,14 @@ enum Theme: String, CaseIterable {
     var phase = Phase.idle
     var pair = Pair(.en, .zh, .listen) { didSet { persist(pair, key: "pair") } }
     var systemAudio = false { didSet { defaults.set(systemAudio, forKey: "systemAudio") } }
+    var movieSource = MovieSource.file { didSet { defaults.set(movieSource.rawValue, forKey: "movieSource") } }
     var recording = false { didSet { defaults.set(recording, forKey: "recording") } }
     var keep = true { didSet { defaults.set(keep, forKey: "keep") } }
     var theme = Theme.auto { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
     var speed: Double = 1 { didSet { defaults.set(speed, forKey: "speed") } }
     var fontSize: Double = 19 { didSet { defaults.set(fontSize, forKey: "fontSize") } }
+    var overlay = OverlaySettings() { didSet { persist(overlay, key: "subtitleOverlay") } }
+    var settingsTab = SettingsTab.general
     var folder = SpeechFiles.directory { didSet { defaults.set(folder.path, forKey: "folder") } }
     var client = Translator(engine: .magnitude) { didSet { persist(client, key: "client") } }
     var models: [Model] = []
@@ -85,10 +100,15 @@ enum Theme: String, CaseIterable {
     var history: [Record] = []
     var follow = true
     var asrReady: Bool { SpeechFiles.available(folder) }
-    var current: Cue? { clock.player == nil ? record?.rows.last : clock.active }
+    var current: Cue? {
+        if clock.player != nil { return clock.active }
+        if phase == .done { return record?.rows.last }
+        return liveCaption
+    }
     var visible: String { current.map { track.lines($0) } ?? "" }
     var modelName: String { client.engine == .none ? "仅转写" : (client.model.name.isEmpty ? "未选择模型" : client.model.name) }
-    var isFile: Bool { record?.pair.mode == .movie }
+    var isFile: Bool { record?.pair.mode == .movie && record?.media != nil }
+    var isPlayerCapture: Bool { record?.pair.mode == .movie && record?.media == nil }
     var failed: Int { record?.rows.lazy.filter { $0.failure != nil }.count ?? 0 }
     var pending = 0
     let clock = PlayerClock()
@@ -105,6 +125,8 @@ enum Theme: String, CaseIterable {
     private var didConnect = false
     private var autoSave = false
     private var playerStarted = false
+    private var liveCaption: Cue?
+    private var liveCaptionTask: Task<Void, Never>?
     private var savedAudio: URL?
     private var queue = TranslationQueue()
     private var translating = false
@@ -114,11 +136,13 @@ enum Theme: String, CaseIterable {
         if let data = defaults.data(forKey: "client"), let value = try? JSONDecoder().decode(Translator.self, from: data) { client = value }
         if let path = defaults.string(forKey: "folder") { folder = URL(filePath: path) }
         systemAudio = defaults.bool(forKey: "systemAudio")
+        movieSource = MovieSource(rawValue: defaults.string(forKey: "movieSource") ?? "") ?? .file
         recording = defaults.bool(forKey: "recording")
         keep = defaults.object(forKey: "keep") as? Bool ?? true
         theme = Theme(rawValue: defaults.string(forKey: "theme") ?? "") ?? .auto
         speed = defaults.object(forKey: "speed") as? Double ?? 1
         fontSize = defaults.object(forKey: "fontSize") as? Double ?? 19
+        overlay = OverlaySettings.restore(defaults.data(forKey: "subtitleOverlay"))
     }
     private func persist<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
@@ -178,7 +202,7 @@ enum Theme: String, CaseIterable {
         guard !phase.busy else { return }
         if !asrReady || (client.engine != .none && client.model.id.isEmpty) { settings = true; return }
         var file: URL?
-        if pair.mode == .movie {
+        if pair.mode == .movie && movieSource == .file {
             let panel = NSOpenPanel(); panel.allowedContentTypes = [.movie, .audio]; panel.allowsMultipleSelection = false
             guard panel.runModal() == .OK, let choice = panel.url else { return }
             file = choice
@@ -187,8 +211,16 @@ enum Theme: String, CaseIterable {
     }
     func begin(file: URL?) {
         reset()
-        let id = sessionID, useSystem = systemAudio && pair.mode != .talk
-        let title = file?.lastPathComponent ?? (pair.mode.rawValue + " · " + (useSystem ? "系统音频" : "麦克风"))
+        let id = sessionID
+        let useSystem = pair.mode != .talk && (pair.mode == .movie ? movieSource == .currentPlayer : systemAudio)
+        let title: String
+        if let file {
+            title = file.lastPathComponent
+        } else if pair.mode == .movie && movieSource == .currentPlayer {
+            title = "视频字幕 · 当前播放器"
+        } else {
+            title = pair.mode.rawValue + " · " + (useSystem ? "系统音频" : "麦克风")
+        }
         let new = Record(pair: pair, title: title, media: file, engine: modelName)
         autoSave = keep
         record = new; page = .session; phase = .opening
@@ -221,6 +253,7 @@ enum Theme: String, CaseIterable {
             let index = record?.rows.count ?? 0
             record?.rows.append(cue)
             if isFile, cue.start <= clock.time, clock.time < cue.end { clock.active = cue }
+            if !isFile { showLiveCaption(cue) }
             if client.engine != .none && blocked == nil { enqueue(index) }
             else { startPlayback() }
             if Date.now.timeIntervalSince(checkpoint) > 10 { save() }
@@ -241,6 +274,7 @@ enum Theme: String, CaseIterable {
                     let translated = try await engine.translate(row.text, to: target)
                     guard id == sessionID && !Task.isCancelled else { return }
                     record?.rows[i].translation = translated; record?.rows[i].failure = nil
+                    if !isFile, liveCaption?.id == row.id, let updated = record?.rows[i] { showLiveCaption(updated) }
                     if speak && phase == .live { read(translated, in: target) }
                 } catch {
                     guard id == sessionID && !Task.isCancelled else { return }
@@ -260,6 +294,18 @@ enum Theme: String, CaseIterable {
         guard isFile && !playerStarted, let player = clock.player else { return }
         playerStarted = true
         if player.currentTime().seconds < 0.1 { player.play() }
+    }
+
+    private func showLiveCaption(_ cue: Cue) {
+        liveCaption = cue
+        liveCaptionTask?.cancel()
+        let id = cue.id
+        liveCaptionTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard !Task.isCancelled, let self, self.liveCaption?.id == id else { return }
+            self.liveCaption = nil
+            self.liveCaptionTask = nil
+        }
     }
     func retry() {
         guard !phase.busy, let item = record, client.engine != .none, !client.model.id.isEmpty else { return }
@@ -306,7 +352,8 @@ enum Theme: String, CaseIterable {
     }
     private func reset() {
         sessionID = UUID(); job?.cancel(); translator?.cancel(); capture.stop()
-        job = nil; translator = nil; clock.clear(); blocked = nil; savedAudio = nil
+        job = nil; translator = nil; liveCaptionTask?.cancel(); liveCaptionTask = nil; liveCaption = nil
+        clock.clear(); blocked = nil; savedAudio = nil
         record = nil; autoSave = false; playerStarted = false; queue = TranslationQueue(); translating = false; pending = 0
         checkpoint = .distantPast; follow = true; message = nil; phase = .idle; meter = 0; progress = 0; speak = false
     }
